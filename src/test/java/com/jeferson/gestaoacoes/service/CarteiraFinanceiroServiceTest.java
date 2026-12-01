@@ -291,6 +291,40 @@ class CarteiraFinanceiroServiceTest {
         assertNull(compraDto.rentabilidadeRealizada());
     }
 
+    @Test
+    void recompraAposLiquidacaoAdotaPrecoDaNovaCompra() {
+        prepararReferencias();
+        var estado = simularPersistenciaDaPosicao();
+        service.registrarCompra(dto(5, "30.0000"));
+        service.registrarVenda(dto(5, "35.0000"));
+
+        service.registrarCompra(dto(2, "14.2500"));
+
+        assertEquals(2, estado.get().getQuantidade());
+        assertDecimal("14.2500", estado.get().getPrecoMedio());
+    }
+
+    @Test
+    void resumoComCotacaoAusentePreservaInvestidoERealizadoDaMoeda() {
+        Acao semCotacao = acao(2L, "VALE3", Mercado.BRASIL, Moeda.BRL, null);
+        when(posicaoRepository.findAllByUsuarioIdAndQuantidadeGreaterThan(USUARIO_ID, 0))
+                .thenReturn(List.of(posicao(acao, 2, "30"), posicao(semCotacao, 3, "10")));
+        when(transacaoRepository.somarResultadoRealizadoPorMoeda(USUARIO_ID))
+                .thenReturn(List.of(resultadoRealizado(Moeda.BRL, "-5")));
+
+        var resumos = service.resumirCarteiraPorMoeda();
+
+        assertEquals(1, resumos.size());
+        var resumo = resumos.getFirst();
+        assertEquals(Moeda.BRL, resumo.moeda());
+        assertDecimal("90", resumo.valorInvestidoTotal());
+        assertDecimal("-5", resumo.resultadoRealizadoTotal());
+        assertNull(resumo.valorAtualTotal());
+        assertNull(resumo.resultadoNaoRealizadoTotal());
+        assertNull(resumo.rentabilidadePercentual());
+        assertNull(resumo.resultadoTotal());
+    }
+
     private void prepararReferencias() {
         when(acaoRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(acao));
         when(corretoraRepository.findById(2L)).thenReturn(Optional.of(corretora));

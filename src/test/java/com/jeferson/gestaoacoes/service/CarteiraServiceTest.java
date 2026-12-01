@@ -18,10 +18,13 @@ import com.jeferson.gestaoacoes.security.UsuarioAtualService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -367,6 +370,62 @@ class CarteiraServiceTest {
                 .isInstanceOf(RegraNegocioException.class)
                 .hasMessage("A chave de idempotência não pode estar vazia.");
         verifyNoInteractions(acaoRepository, corretoraRepository, posicaoRepository, transacaoRepository);
+    }
+
+    @Test
+    void repetirVendaComPrecoNumericamenteIgualNaoDebitaNovamente() {
+        prepararReferencias();
+        Transacao venda = transacaoExistente(TipoTransacao.VENDA, 3, "10.0000", "venda-1");
+        when(transacaoRepository.findByUsuarioIdAndIdempotencyKey(USUARIO_ID, "venda-1"))
+                .thenReturn(Optional.of(venda));
+
+        service.registrarVenda(dto(3, "10"), "venda-1");
+
+        verifyNoInteractions(posicaoRepository);
+        verify(transacaoRepository, never()).saveAndFlush(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"9, 2, 10", "1, 9, 10", "1, 2, 10.0001"})
+    void reutilizarChaveComOutraAcaoCorretoraOuPrecoImpedeCompra(long acaoId, long corretoraId, String preco) {
+        prepararReferencias();
+        Transacao existente = transacaoExistente(TipoTransacao.COMPRA, 3, preco, "compra-1");
+        Acao acaoAnterior = new Acao();
+        acaoAnterior.setId(acaoId);
+        Corretora corretoraAnterior = new Corretora();
+        corretoraAnterior.setId(corretoraId);
+        existente.setAcao(acaoAnterior);
+        existente.setCorretora(corretoraAnterior);
+        when(transacaoRepository.findByUsuarioIdAndIdempotencyKey(USUARIO_ID, "compra-1"))
+                .thenReturn(Optional.of(existente));
+
+        assertThatThrownBy(() -> service.registrarCompra(dto(3, "10"), "compra-1"))
+                .isInstanceOf(RegraNegocioException.class)
+                .hasMessage("A chave de idempotência já foi utilizada em outra operação.");
+        verifyNoInteractions(posicaoRepository);
+        verify(transacaoRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void conflitoNaGravacaoComChaveImpedePersistenciaDaPosicao() {
+        prepararReferencias();
+        when(transacaoRepository.saveAndFlush(any()))
+                .thenThrow(new DataIntegrityViolationException("Chave duplicada"));
+
+        assertThatThrownBy(() -> service.registrarCompra(dto(1, "10"), "compra-1"))
+                .isInstanceOf(RegraNegocioException.class)
+                .hasMessage("A chave de idempotência já foi utilizada em outra operação.");
+        verify(posicaoRepository, never()).save(any());
+    }
+
+    @Test
+    void falhaDeIntegridadeSemChavePropagaErroOriginal() {
+        prepararReferencias();
+        var falha = new DataIntegrityViolationException("Falha ao gravar transação");
+        when(transacaoRepository.saveAndFlush(any())).thenThrow(falha);
+
+        assertThatThrownBy(() -> service.registrarCompra(dto(1, "10"))).isSameAs(falha);
+        verify(posicaoRepository, never()).save(any());
     }
 
     private void prepararReferencias() {

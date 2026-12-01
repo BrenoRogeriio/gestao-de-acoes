@@ -33,8 +33,12 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -264,6 +268,80 @@ class AcaoServiceTest {
 
         assertEquals("A Twelve Data retornou um timestamp inválido.", erro.getMessage());
         verify(repository, never()).save(any());
+    }
+
+    @Test
+    void brapiSemListaDeResultadosInformaTickerInexistente() {
+        when(brapiClient.consultarCotacao("PETR4", "")).thenReturn(new BrapiResponse(null));
+
+        assertThatThrownBy(() -> cadastrarBrasil("PETR4"))
+                .isInstanceOf(RegraNegocioException.class)
+                .hasMessage("Ticker não encontrado no mercado brasileiro (Brapi).");
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void brapiComItemNuloInformaRespostaInvalida() {
+        when(brapiClient.consultarCotacao("PETR4", ""))
+                .thenReturn(new BrapiResponse(Collections.singletonList(null)));
+
+        assertThatThrownBy(() -> cadastrarBrasil("PETR4"))
+                .isInstanceOf(RespostaExternaInvalidaException.class)
+                .hasMessage("A Brapi retornou um resultado vazio.");
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void http404DoProvedorInformaTickerInexistente() {
+        when(brapiClient.consultarCotacao("PETR4", "")).thenThrow(feignException(404));
+
+        assertThatThrownBy(() -> cadastrarBrasil("PETR4"))
+                .isInstanceOf(RegraNegocioException.class)
+                .hasMessage("Ticker não encontrado no mercado informado.");
+        verify(repository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({", BRL, ticker diferente", "PETR4, , moeda incompatível"})
+    void cotacaoSemIdentificacaoImpedeGravacao(String simbolo, String moeda, String diagnostico) {
+        when(brapiClient.consultarCotacao("PETR4", ""))
+                .thenReturn(brapi(simbolo, "Petrobras", moeda, BigDecimal.TEN, null));
+
+        assertThatThrownBy(() -> cadastrarBrasil("PETR4"))
+                .isInstanceOf(RespostaExternaInvalidaException.class)
+                .hasMessageContaining(diagnostico);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void brapiSemTimestampUsaInstanteDaConsulta() {
+        when(brapiClient.consultarCotacao("PETR4", ""))
+                .thenReturn(brapi("PETR4", "Petrobras", "BRL", BigDecimal.TEN, null));
+        var inicio = OffsetDateTime.now(ZoneOffset.UTC);
+
+        cadastrarBrasil("PETR4");
+
+        verificarInstanteDaConsulta(inicio, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    @Test
+    void twelveDataComCodigoDeSucessoSemTimestampUsaInstanteDaConsulta() {
+        when(twelveDataClient.consultarCotacao("AAPL", "United States", ""))
+                .thenReturn(new TwelveDataResponse("AAPL", "Apple", "USD", BigDecimal.TEN,
+                        null, "NASDAQ", 200, null, "ok"));
+        var inicio = OffsetDateTime.now(ZoneOffset.UTC);
+
+        cadastrarEstadosUnidos("AAPL");
+
+        verificarInstanteDaConsulta(inicio, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    private void verificarInstanteDaConsulta(OffsetDateTime inicio, OffsetDateTime fim) {
+        var captor = ArgumentCaptor.forClass(Acao.class);
+        verify(repository).save(captor.capture());
+        OffsetDateTime instanteSalvo = captor.getValue().getDataHoraCotacao();
+        assertThat(instanteSalvo).isBetween(inicio, fim);
+        assertThat(instanteSalvo.getOffset()).isEqualTo(ZoneOffset.UTC);
     }
 
     private void cadastrarBrasil(String ticker) {

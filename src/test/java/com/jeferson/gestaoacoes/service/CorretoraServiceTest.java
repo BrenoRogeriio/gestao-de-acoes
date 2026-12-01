@@ -22,6 +22,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -31,6 +32,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -262,6 +266,36 @@ class CorretoraServiceTest {
                 .thenReturn(new ViaCepResponse(cep, "Rua A", "", bairro, cidade, uf, false));
 
         assertThrows(RespostaExternaInvalidaException.class, () -> service.cadastrar(dto(CNPJ)));
+        verify(repository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"corretora"})
+    void cadastroAceitaTipoCvmOpcionalOuSingularEUsaRazaoSocialSemFantasia(String tipo) {
+        when(brasilApiClient.consultarCnpj(CNPJ))
+                .thenReturn(new BrasilApiCnpjResponse(CNPJ, " XP Investimentos ", "  ", "ATIVA"));
+        when(brasilApiClient.validarCorretoraCvm(CNPJ))
+                .thenReturn(new BrasilApiCvmResponse(CNPJ, "EM FUNCIONAMENTO NORMAL", tipo, "3247"));
+        prepararCepValido();
+
+        service.cadastrar(dto(CNPJ));
+
+        var captor = ArgumentCaptor.forClass(Corretora.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getNomeFantasia()).isEqualTo("XP Investimentos");
+        assertThat(captor.getValue().getStatusCvm()).isEqualTo("EM FUNCIONAMENTO NORMAL");
+    }
+
+    @Test
+    void viaCepComHttp404InformaCepInexistente() {
+        prepararCnpjValido();
+        prepararCvmValida("EM FUNCIONAMENTO NORMAL");
+        when(viaCepClient.consultarCep(CEP)).thenThrow(feignException(404));
+
+        assertThatThrownBy(() -> service.cadastrar(dto(CNPJ)))
+                .isInstanceOf(RegraNegocioException.class)
+                .hasMessage("CEP inexistente.");
         verify(repository, never()).save(any());
     }
 

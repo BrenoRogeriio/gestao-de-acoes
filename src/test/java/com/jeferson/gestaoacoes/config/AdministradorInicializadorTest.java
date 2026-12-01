@@ -10,6 +10,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -19,6 +21,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -152,6 +156,38 @@ class AdministradorInicializadorTest {
         inicializador(EMAIL_ADMIN, SENHA_FORTE).run(null);
 
         verify(repository).saveAndFlush(any(Usuario.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"somente#minus123", "SOMENTE#MAIUS123", "SemDigito#Aqui",
+            "SemEspecial123", "Tem Espaco#123"})
+    void senhaQueViolaUmRequisitoImpedeBootstrap(String senha) {
+        var bootstrap = inicializador(EMAIL_ADMIN, senha);
+
+        assertThatThrownBy(() -> bootstrap.run(null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("APP_ADMIN_PASSWORD deve ter de 12 a 72 caracteres");
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void senhaConfiguradaSemUsernameImpedeBootstrap() {
+        var bootstrap = inicializador(" ", SENHA_FORTE);
+
+        assertThatThrownBy(() -> bootstrap.run(null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("devem ser configurados em conjunto");
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void falhaDeIntegridadeSemContaConcorrentePropagaErroOriginal() {
+        var falha = new DataIntegrityViolationException("Falha de integridade");
+        when(repository.findByEmail(EMAIL_ADMIN)).thenReturn(Optional.empty());
+        when(repository.saveAndFlush(any(Usuario.class))).thenThrow(falha);
+        var bootstrap = inicializador(EMAIL_ADMIN, SENHA_FORTE);
+
+        assertThatThrownBy(() -> bootstrap.run(null)).isSameAs(falha);
     }
 
     private AdministradorInicializador inicializador(String username, String password) {
